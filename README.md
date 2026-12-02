@@ -88,7 +88,7 @@ This was my favourite challenge. I learnt a lot about OSM and how you can contri
 
 At the beginning of 2026, many school bus routes changed, and some were removed. This has made it difficult for many parents to get their kids to school, particularly those living in rural areas. However, I found it strange that some areas were losing buses while the area where I live had one bus replaced with three. For this challenge, I plotted only the school bus routes in my area. I couldn't find any 2025 data for school bus routes, so the "before" map is based on my knowledge (some routes may be incorrect).
 
-<img src="2026/Day24/output/pn_bus_routes_by_school.png" width="100%">
+<img src="2026/Day24/output/polson_hill_before_after.png" width="100%">
 
 ### Day 26: Water
 
