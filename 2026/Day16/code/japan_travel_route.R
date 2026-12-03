@@ -448,7 +448,7 @@ col_number <- "white"
 col_text <- "#2b2b2b"
 col_text_light <- "grey40"
 col_title <- "grey20"
-col_page <- "#eef1f3"
+col_page <- "#faf7f0"
 col_inset_border <- "grey40"
 col_cream <- "#f7f5ee"
 
@@ -464,7 +464,7 @@ col_label_text <- "#142640"
 col_halo <- "#FBF6EC"
 col_marker2 <- "#D4A72C"
 col_walk <- "#B5762A"
-col_sea_topo <- "#d6dde0"
+col_sea_topo <- "#cfd9da"
 col_coast_topo <- "#a9b59a"
 col_land_inset_topo <- "#cfdcb9"
 col_relief <- c(
@@ -498,8 +498,8 @@ subtitle <- glue(
   "Barry & Christine's walking tour  12 - 24 October 2026 926 km by road 45 km by foot"
 )
 
-caption_osm <- "Motorways: © OpenStreetMap contributors. Land: Natural Earth"
-caption_topo <- "Elevation: Terrain Tiles on AWS (Mapzen/Tilezen). Land: Natural Earth"
+caption_osm <- "Motorways: © OpenStreetMap contributors."
+caption_topo <- "Elevation: Terrain Tiles on AWS (Mapzen/Tilezen)."
 
 ###############################################################################
 ###################
@@ -953,8 +953,7 @@ p_topo <- ggplot() +
   ) +
   labs(
     title = plot_title,
-    subtitle = subtitle,
-    caption = caption_topo
+    subtitle = subtitle
   ) +
   theme_void() +
   theme(
@@ -986,7 +985,13 @@ p_topo <- ggplot() +
 p_topo_full <- p_topo /
   p_timeline /
   p_walks +
-  plot_layout(heights = c(5, 0.9, 0.8)) &
+  plot_layout(heights = c(5, 0.9, 0.8)) +
+  plot_annotation(
+    caption = caption_topo,
+    theme = theme(
+      plot.caption = element_text(colour = col_text_light, size = 8)
+    )
+  ) &
   theme_page
 
 p_topo_full
