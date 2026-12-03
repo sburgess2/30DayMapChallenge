@@ -1,66 +1,52 @@
+###############################################################################
+###################
+## Load libraries ##
+###################
+
 library(tidyverse)
-library(lubridate)
+library(ggtext)
+library(glue)
+library(systemfonts)
+library(ragg)
 library(jsonlite)
 library(sf)
 library(osmextract)
 library(rnaturalearth)
-library(ggtext)
 library(terra)
 library(tidyterra)
 library(ggnewscale)
 
-systemfonts::require_font("Cormorant Garamond")
-
-sysfonts::font_add_google(
-  "Cormorant Garamond",
-  "cormorant_lab",
-  regular.wt = 600,
-  bold.wt = 700
-)
-sysfonts::font_add_google("Cormorant Garamond", "Cormorant Garamond")
-sysfonts::font_add("Segoe UI Symbol", "seguisym.ttf")
-showtext::showtext_auto()
-showtext::showtext_opts(dpi = 300)
-
-col_marker1 <- "#c0392b"
-col_number <- "white"
-col_text <- "#2b2b2b"
-col_text_light <- "grey40"
-col_title <- "grey20"
-col_page <- "#eef1f3"
-col_inset_border <- "grey40"
-col_cream <- "#f7f5ee"
-
-col_land <- "#f3ead8"
-col_coast <- "#d9ccae"
-col_sea <- "#cdd5db"
-col_road <- "#dccfb3"
-col_route <- "#1f3557"
-
-col_indigo <- "#1F3A5F"
-col_route_topo <- col_indigo
-col_label_text <- "#142640"
-col_halo <- "#FBF6EC"
-col_marker2 <- "#D4A72C"
-col_sea_topo <- "#d6dde0"
-col_coast_topo <- "#a9b59a"
-col_land_inset_topo <- "#cfdcb9"
-col_relief <- c(
-  "#e4ead3",
-  "#cfdcb9",
-  "#b9c9a1",
-  "#c5c4a3",
-  "#d8d3c0",
-  "#efece3"
-)
-col_hill_low <- "#2b3b4a"
-col_hill_high <- "white"
+###############################################################################
+###################
+## Load data     ##
+###################
 
 points <- read_json(
   "2026/Day16/data/locations.json",
   simplifyVector = TRUE
 )$locations |>
   as_tibble()
+
+land <- ne_countries(scale = 50, country = "Japan") |>
+  st_make_valid()
+
+pbf <- "2026/Day16/data/japan-261114.osm.pbf"
+elev_file <- "2026/Day16/data/elevation_route.tif"
+
+###############################################################################
+###################
+## Look at data  ##
+###################
+
+str(points)
+head(points)
+glimpse(points)
+points[!complete.cases(points), ]
+
+###############################################################################
+###################
+## Wrangle data  ##
+###################
 
 japan <- points |>
   mutate(time = as_datetime(time, tz = "Asia/Tokyo")) |>
@@ -74,7 +60,7 @@ japan <- points |>
 
 legs <- japan |>
   mutate(
-    lon_end = lead(lon), #lead pulss the next points long and lat and time onto the same row.
+    lon_end = lead(lon),
     lat_end = lead(lat),
     time_end = lead(time)
   ) |>
@@ -99,6 +85,55 @@ night_legs <- legs |>
   filter(hours > 8, dist_km < 5) |>
   mutate(night = row_number())
 
+crs_plot <- 6677
+
+find_side_trips <- function(xy, time, night, return_m, depth_m, window_h) {
+  n <- nrow(xy)
+  d <- as.matrix(dist(xy))
+  hrs <- as.numeric(time) / 3600
+  flag <- rep(FALSE, n)
+  i <- 1
+  while (i < n) {
+    j_best <- 0
+    max_d <- 0
+    for (j in (i + 1):n) {
+      if (hrs[j] - hrs[i] > window_h) {
+        break
+      }
+      max_d <- max(max_d, d[i, j])
+      if (d[i, j] < return_m && max_d >= depth_m) {
+        if (!any(night[i:(j - 1)] & d[i, i:(j - 1)] > 3000)) {
+          j_best <- j
+        }
+      }
+    }
+    if (j_best > 0) {
+      flag[i:(j_best - 1)] <- TRUE
+      i <- j_best
+    } else {
+      i <- i + 1
+    }
+  }
+  flag
+}
+
+legs_xy <- legs |>
+  st_as_sf(coords = c("lon", "lat"), crs = 4326) |>
+  st_transform(crs_plot) |>
+  st_coordinates()
+
+legs <- legs |>
+  mutate(
+    side_trip = find_side_trips(
+      legs_xy,
+      time,
+      hours > 8 & dist_km < 5,
+      return_m = 3000,
+      depth_m = 5000,
+      window_h = 72
+    )
+  )
+
 nakasendo_days <- ymd(c("2026-10-15", "2026-10-18"))
 
 roll5 <- function(x) {
@@ -109,37 +144,42 @@ roll5 <- function(x) {
     coalesce(lead(x, 2), 0)
 }
 
-route <- legs |>
-  filter(dist_km > 200 | hours <= 3) |>
-  mutate(
-    dist_c = if_else(dist_km > 200, 0, dist_km),
-    hours_c = if_else(dist_km > 200, 0, hours),
-    speed = roll5(dist_c) / roll5(hours_c),
-    mode = case_when(
-      dist_km > 200 ~ "flight",
-      speed >= 7 ~ "car",
-      .default = "walk"
-    )
-  ) |>
-  mutate(
-    run = cumsum(
-      mode != lag(mode, default = first(mode)) |
-        time != lag(time_end, default = first(time))
-    )
-  ) |>
-  group_by(run) |>
-  summarise(
-    mode = first(mode),
-    day = first(day),
-    km = sum(dist_km),
-    geometry = list(
-      st_linestring(cbind(c(lon, last(lon_end)), c(lat, last(lat_end))))
-    )
-  ) |>
-  ungroup() |>
-  mutate(geometry = st_sfc(geometry, crs = 4326)) |>
-  st_as_sf()
+make_route <- function(legs_in) {
+  legs_in |>
+    filter(dist_km > 200 | hours <= 3) |>
+    mutate(
+      dist_c = if_else(dist_km > 200, 0, dist_km),
+      hours_c = if_else(dist_km > 200, 0, hours),
+      speed = roll5(dist_c) / roll5(hours_c),
+      mode = case_when(
+        dist_km > 200 ~ "flight",
+        speed >= 7 ~ "car",
+        .default = "walk"
+      )
+    ) |>
+    mutate(
+      run = cumsum(
+        mode != lag(mode, default = first(mode)) |
+          time != lag(time_end, default = first(time))
+      )
+    ) |>
+    group_by(run) |>
+    summarise(
+      mode = first(mode),
+      day = first(day),
+      km = sum(dist_km),
+      geometry = list(
+        st_linestring(cbind(c(lon, last(lon_end)), c(lat, last(lat_end))))
+      )
+    ) |>
+    ungroup() |>
+    mutate(geometry = st_sfc(geometry, crs = 4326)) |>
+    st_as_sf()
+}
 
+route <- make_route(legs)
+
+route_loop <- make_route(filter(legs, !side_trip))
 
 km_by_mode <- route |>
   st_drop_geometry() |>
@@ -147,17 +187,10 @@ km_by_mode <- route |>
   summarise(km = sum(km), .by = mode) |>
   deframe()
 
-km_caption <- paste0(
-  round(km_by_mode[["car"]]),
-  " km driving | ",
-  round(km_by_mode[["walk"]]),
-  " km walking"
+km_caption <- glue(
+  "{round(km_by_mode[['car']])} km driving | ",
+  "{round(km_by_mode[['walk']])} km walking"
 )
-
-crs_plot <- 6677
-
-land <- ne_countries(scale = 50, country = "Japan", returnclass = "sf") |> # Natural Earth country outline for Japan at 1:50m detail
-  st_make_valid() # repairs any invalid polygon geometry
 
 bb_main <- route |>
   st_bbox() |>
@@ -195,19 +228,17 @@ land_main <- land
 
 land_inset <- st_crop(land, c(xmin = 122, ymin = 24, xmax = 146.5, ymax = 46))
 
-pbf <- "2026/Day16/data/japan-261114.osm.pbf"
 bb_wkt <- st_as_text(st_geometry(extent))
 
-get_osm_lines <- function(where, file) {
+get_osm_lines <- function(where, file, wkt = bb_wkt, cols = "geometry") {
   if (file.exists(file)) {
     return(readRDS(file))
   }
   lines <- oe_read(
     pbf,
     layer = "lines",
-    query = paste("SELECT geometry FROM lines WHERE", where),
-    wkt_filter = bb_wkt,
-    quiet = FALSE
+    query = paste("SELECT", cols, "FROM lines WHERE", where),
+    wkt_filter = wkt
   ) |>
     st_set_crs(4326)
   saveRDS(lines, file)
@@ -281,23 +312,163 @@ route_car <- route_proj |>
 
 route_other <- bind_rows(route_car, filter(route_proj, mode == "flight"))
 
-route_topo <- mutate(route_proj, mode = if_else(mode == "walk", "car", mode))
+route_topo <- route_loop |>
+  st_transform(crs_plot) |>
+  mutate(mode = if_else(mode == "walk", "car", mode))
+
+if (!file.exists(elev_file)) {
+  elevatr::get_elev_raster(
+    locations = st_sf(geometry = extent),
+    z = 9,
+    clip = "bbox"
+  ) |>
+    rast() |>
+    writeRaster(elev_file)
+}
+
+elev <- rast(elev_file) |>
+  project("EPSG:6677") |>
+  crop(ext(
+    bb_main[["xmin"]],
+    bb_main[["xmax"]],
+    bb_main[["ymin"]],
+    bb_main[["ymax"]]
+  )) |>
+  clamp(lower = 0)
+
+hill <- shade(
+  terrain(elev, "slope", unit = "radians"),
+  terrain(elev, "aspect", unit = "radians"),
+  angle = 40,
+  direction = 315
+)
+
+land_vect <- vect(st_transform(land, crs_plot))
+
+elev <- mask(elev, land_vect)
+hill <- mask(hill, land_vect)
+
+names(elev) <- "elev"
+names(hill) <- "hill"
+
+stays_xy <- st_coordinates(stays)
+airports_xy <- st_coordinates(airports)
+
+labels_topo <- bind_rows(
+  tibble(
+    text = stays$place,
+    x = stays_xy[, "X"] + 4000,
+    y = stays_xy[, "Y"],
+    hjust = 0
+  ),
+  tibble(
+    text = airports$label,
+    x = airports_xy[, "X"] + c(8000, 0),
+    y = airports_xy[, "Y"] + c(-12000, 14000),
+    hjust = c(0, 1)
+  )
+) |>
+  st_as_sf(coords = c("x", "y"), crs = crs_plot)
+
+bb_town <- c(xmin = 135.70, ymin = 34.94, xmax = 135.82, ymax = 35.07) |>
+  st_bbox(crs = 4326)
+
+bb_town_plot <- bb_town |>
+  st_as_sfc() |>
+  st_transform(crs_plot) |>
+  st_bbox()
+
+roads_town <- get_osm_lines(
+  "highway IN ('trunk', 'primary', 'secondary', 'tertiary', 'residential', 'pedestrian', 'footway', 'path')",
+  "2026/Day16/data/osm_roads_kyoto.rds",
+  wkt = st_as_text(st_as_sfc(bb_town)),
+  cols = "highway, geometry"
+)
+
+bbox <- c()
+
+###############################################################################
+###################
+## Load fonts    ##
+###################
+
+require_font("Cormorant Garamond")
+
+register_variant(
+  name = "cormorant_lab",
+  family = "Cormorant Garamond",
+  weight = c("semibold", "bold")
+)
+
+font <- "Cormorant Garamond"
+label_font <- "cormorant_lab"
+symbol_font <- "Segoe UI Symbol"
+
+###############################################################################
+###################
+## Define colours ##
+###################
+
+col_marker1 <- "#c0392b"
+col_number <- "white"
+col_text <- "#2b2b2b"
+col_text_light <- "grey40"
+col_title <- "grey20"
+col_page <- "#eef1f3"
+col_inset_border <- "grey40"
+col_cream <- "#f7f5ee"
+
+col_land <- "#f3ead8"
+col_coast <- "#d9ccae"
+col_sea <- "#cdd5db"
+col_road <- "#dccfb3"
+col_route <- "#1f3557"
+
+col_indigo <- "#1F3A5F"
+col_route_topo <- col_indigo
+col_label_text <- "#142640"
+col_halo <- "#FBF6EC"
+col_marker2 <- "#D4A72C"
+col_sea_topo <- "#d6dde0"
+col_coast_topo <- "#a9b59a"
+col_land_inset_topo <- "#cfdcb9"
+col_relief <- c(
+  "#e4ead3",
+  "#cfdcb9",
+  "#b9c9a1",
+  "#c5c4a3",
+  "#d8d3c0",
+  "#efece3"
+)
+col_hill_low <- "#2b3b4a"
+col_hill_high <- "white"
+
+###############################################################################
+###################
+## Titles        ##
+###################
 
 plot_title <- "Walking the Nakasendo Way"
 
-subtitle <- paste0(
+subtitle <- glue(
   "Barry & Christine's walking tour | 12 - 24 October 2026<br>",
-  km_caption
+  "{km_caption}"
 )
 
-library(camcorder)
-gg_record(
-  device = "png",
-  width = 11.69,
-  height = 8.27,
-  unit = "in",
-  dpi = 300
-)
+caption_osm <- "Motorways: © OpenStreetMap contributors. Land: Natural Earth"
+caption_topo <- "Elevation: Terrain Tiles on AWS (Mapzen/Tilezen). Land: Natural Earth"
+
+###############################################################################
+###################
+## Plot          ##
+###################
+
+inset_w <- 0.18 * (bb_main[["xmax"]] - bb_main[["xmin"]])
+inset_h <- inset_w * 1.1
+inset_xmin <- bb_main[["xmin"]] + 0.02 * (bb_main[["xmax"]] - bb_main[["xmin"]])
+inset_ymin <- bb_main[["ymax"]] -
+  inset_h -
+  0.02 * (bb_main[["xmax"]] - bb_main[["xmin"]])
 
 inset <- ggplot() +
   geom_sf(
@@ -322,23 +493,24 @@ inset <- ggplot() +
     )
   )
 
-inset_w <- 0.18 * (bb_main[["xmax"]] - bb_main[["xmin"]])
-inset_h <- inset_w * 1.1
-inset_xmin <- bb_main[["xmin"]] + 0.02 * (bb_main[["xmax"]] - bb_main[["xmin"]])
-inset_ymin <- bb_main[["ymax"]] -
-  inset_h -
-  0.02 * (bb_main[["xmax"]] - bb_main[["xmin"]])
+library(camcorder)
+
+gg_record(
+  device = "png",
+  width = 11.69,
+  height = 8.27,
+  unit = "in",
+  dpi = 300
+)
 
 p <- ggplot() +
   geom_sf(
-    #plot map shape
     data = st_transform(land_main, crs_plot),
     fill = col_land,
     colour = col_coast,
     linewidth = 0.2
   ) +
   geom_sf(
-    #plot the roads
     data = st_transform(motorway, crs_plot),
     colour = col_road,
     linewidth = 0.15
@@ -382,7 +554,7 @@ p <- ggplot() +
   geom_sf_text(
     data = icons,
     aes(label = icon),
-    family = "Segoe UI Symbol",
+    family = symbol_font,
     size = 34 / .pt,
     colour = col_route
   ) +
@@ -424,7 +596,7 @@ p <- ggplot() +
   labs(
     title = plot_title,
     subtitle = subtitle,
-    caption = "Motorways: © OpenStreetMap contributors. Land: Natural Earth"
+    caption = caption_osm
   ) +
   theme_void() +
   theme(
@@ -433,14 +605,14 @@ p <- ggplot() +
     plot.title.position = "plot",
     plot.margin = margin(10, 10, 10, 10),
     plot.title = element_textbox_simple(
-      family = "Cormorant Garamond",
+      family = font,
       colour = col_title,
       face = "bold",
       size = 28,
       margin = margin(b = 2)
     ),
     plot.subtitle = element_textbox_simple(
-      family = "Cormorant Garamond",
+      family = font,
       face = "italic",
       colour = col_text_light,
       size = 14,
@@ -455,54 +627,7 @@ p <- ggplot() +
 
 p
 
-#Other colours
-
 record_polaroid()
-
-ggsave(
-  "2026/Day16/output/japan_travel_route.png",
-  p,
-  width = 11.69,
-  height = 8.27,
-  dpi = 300
-)
-
-elev_file <- "2026/Day16/data/elevation_route.tif"
-
-if (!file.exists(elev_file)) {
-  elevatr::get_elev_raster(
-    locations = st_sf(geometry = extent),
-    z = 9,
-    clip = "bbox"
-  ) |>
-    rast() |>
-    writeRaster(elev_file)
-}
-
-elev <- rast(elev_file) |>
-  project("EPSG:6677") |>
-  crop(ext(
-    bb_main[["xmin"]],
-    bb_main[["xmax"]],
-    bb_main[["ymin"]],
-    bb_main[["ymax"]]
-  )) |>
-  clamp(lower = 0)
-
-hill <- shade(
-  terrain(elev, "slope", unit = "radians"),
-  terrain(elev, "aspect", unit = "radians"),
-  angle = 40,
-  direction = 315
-)
-
-land_vect <- vect(st_transform(land, crs_plot))
-
-elev <- mask(elev, land_vect)
-hill <- mask(hill, land_vect)
-
-names(elev) <- "elev"
-names(hill) <- "hill"
 
 inset_topo <- ggplot() +
   geom_sf(
@@ -526,25 +651,6 @@ inset_topo <- ggplot() +
       linewidth = 0.3
     )
   )
-
-stays_xy <- st_coordinates(stays)
-airports_xy <- st_coordinates(airports)
-
-labels_topo <- bind_rows(
-  tibble(
-    text = stays$place,
-    x = stays_xy[, "X"] + 4000,
-    y = stays_xy[, "Y"],
-    hjust = 0
-  ),
-  tibble(
-    text = airports$label,
-    x = airports_xy[, "X"] + c(8000, 0),
-    y = airports_xy[, "Y"] + c(-12000, 14000),
-    hjust = c(0, 1)
-  )
-) |>
-  st_as_sf(coords = c("x", "y"), crs = crs_plot)
 
 gg_record(
   device = "png",
@@ -592,7 +698,7 @@ p_topo <- ggplot() +
     data = labels_topo,
     aes(geometry = geometry, label = text, hjust = hjust),
     stat = "sf_coordinates",
-    family = "cormorant_lab",
+    family = label_font,
     fontface = "bold.italic",
     size = 14 / .pt,
     colour = col_label_text,
@@ -602,7 +708,7 @@ p_topo <- ggplot() +
   geom_sf_text(
     data = icons,
     aes(label = icon),
-    family = "Segoe UI Symbol",
+    family = symbol_font,
     size = 34 / .pt,
     colour = col_route_topo,
     nudge_y = -9000
@@ -626,7 +732,7 @@ p_topo <- ggplot() +
   labs(
     title = plot_title,
     subtitle = subtitle,
-    caption = "Elevation: Terrain Tiles on AWS (Mapzen/Tilezen). Land: Natural Earth"
+    caption = caption_topo
   ) +
   theme_void() +
   theme(
@@ -635,14 +741,14 @@ p_topo <- ggplot() +
     plot.title.position = "plot",
     plot.margin = margin(10, 10, 10, 10),
     plot.title = element_textbox_simple(
-      family = "Cormorant Garamond",
+      family = font,
       colour = col_title,
       face = "bold",
       size = 28,
       margin = margin(b = 2)
     ),
     plot.subtitle = element_textbox_simple(
-      family = "Cormorant Garamond",
+      family = font,
       face = "italic",
       colour = col_text_light,
       size = 14,
@@ -656,11 +762,28 @@ p_topo <- ggplot() +
   )
 
 p_topo
+
 record_polaroid()
+
+gg_stop_recording()
+
+###############################################################################
+###################
+## Save png      ##
+###################
+
+ggsave(
+  "2026/Day16/output/japan_travel_route.png",
+  p,
+  device = agg_png,
+  width = 11.69,
+  height = 8.27
+)
+
 ggsave(
   "2026/Day16/output/japan_travel_route_topo.png",
   p_topo,
+  device = agg_png,
   width = 11.69,
-  height = 8.27,
-  dpi = 300
+  height = 8.27
 )
