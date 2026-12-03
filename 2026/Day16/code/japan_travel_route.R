@@ -322,33 +322,20 @@ route_walk <- legs |>
   st_as_sf() |>
   st_transform(crs_plot)
 
-walk_dots <- route_walk |>
-  st_line_sample(density = 1 / 1500) |>
-  st_cast("POINT") |>
-  st_sf()
-
 walk_labels <- route_walk |>
   mutate(geometry = st_cast(st_line_sample(geometry, sample = 0.5), "POINT"))
-
-walk_zone <- route_walk |>
-  st_union() |>
-  st_buffer(1000)
 
 route_car <- route_proj |>
   filter(
     mode == "car" |
       (mode == "walk" & between(day, nakasendo_days[1], nakasendo_days[2]))
-  ) |>
-  st_difference(walk_zone) |>
-  filter(!st_is_empty(geometry))
+  )
 
 route_other <- bind_rows(route_car, filter(route_proj, mode == "flight"))
 
 route_topo <- route_loop |>
   st_transform(crs_plot) |>
-  mutate(mode = if_else(mode == "walk", "car", mode)) |>
-  st_difference(walk_zone) |>
-  filter(!st_is_empty(geometry))
+  mutate(mode = if_else(mode == "walk", "car", mode))
 
 if (!file.exists(elev_file)) {
   elevatr::get_elev_raster(
@@ -391,9 +378,9 @@ airports_xy <- st_coordinates(airports)
 labels_topo <- bind_rows(
   tibble(
     text = stays$place,
-    x = stays_xy[, "X"] + 4000,
+    x = stays_xy[, "X"] + if_else(stays$place == "Tokinoyado", -4000, 4000),
     y = stays_xy[, "Y"],
-    hjust = 0
+    hjust = if_else(stays$place == "Tokinoyado", 1, 0)
   ),
   tibble(
     text = airports$label,
@@ -677,32 +664,6 @@ p <- ggplot() +
     linewidth = 0.9
   ) +
   geom_sf(
-    # main: cream halo under walking sections
-    data = route_walk,
-    colour = col_halo,
-    linewidth = 2.2,
-    lineend = "round"
-  ) +
-  geom_sf(
-    # main: walking dots
-    data = walk_dots,
-    colour = col_walk,
-    size = 1.1
-  ) +
-  shadowtext::geom_shadowtext(
-    # main: walk numbers
-    data = walk_labels,
-    aes(geometry = geometry, label = num),
-    stat = "sf_coordinates",
-    family = font,
-    fontface = "bold.italic",
-    size = 16 / .pt,
-    colour = col_walk,
-    bg.colour = col_halo,
-    bg.r = 0.15,
-    nudge_x = -9000
-  ) +
-  geom_sf(
     # main: overnight stay markers
     data = stays,
     shape = 21,
@@ -756,6 +717,23 @@ p <- ggplot() +
     size = 8 / .pt,
     hjust = 1,
     nudge_y = 14000
+  ) +
+  geom_sf(
+    # main: walk circles
+    data = walk_labels,
+    shape = 21,
+    size = 5,
+    stroke = 0.6,
+    fill = col_walk,
+    colour = col_halo
+  ) +
+  geom_sf_text(
+    # main: walk numbers
+    data = walk_labels,
+    aes(label = num),
+    colour = col_number,
+    fontface = "bold",
+    size = 8 / .pt
   ) +
   scale_linetype_manual(
     values = c(car = "solid", walk = "dotted", flight = "dashed"),
@@ -887,32 +865,6 @@ p_topo <- ggplot() +
     colour = col_route_topo,
     linewidth = 0.9
   ) +
-  geom_sf(
-    # topo: cream halo under walking sections
-    data = route_walk,
-    colour = col_halo,
-    linewidth = 2.2,
-    lineend = "round"
-  ) +
-  geom_sf(
-    # topo: walking dots
-    data = walk_dots,
-    colour = col_walk,
-    size = 0.4
-  ) +
-  shadowtext::geom_shadowtext(
-    # topo: walk numbers
-    data = walk_labels,
-    aes(geometry = geometry, label = num),
-    stat = "sf_coordinates",
-    family = font,
-    fontface = "bold.italic",
-    size = 16 / .pt,
-    colour = col_walk,
-    bg.colour = col_halo,
-    bg.r = 0.15,
-    nudge_x = -9000
-  ) +
   shadowtext::geom_shadowtext(
     # topo: stay and airport labels
     data = labels_topo,
@@ -934,17 +886,26 @@ p_topo <- ggplot() +
     colour = col_route_topo,
     nudge_y = -9000
   ) +
+  geom_sf(
+    # topo: walk circles
+    data = walk_labels,
+    shape = 21,
+    size = 5,
+    stroke = 0.6,
+    fill = col_walk,
+    colour = col_halo
+  ) +
+  geom_sf_text(
+    # topo: walk numbers
+    data = walk_labels,
+    aes(label = num),
+    colour = col_number,
+    fontface = "bold",
+    size = 8 / .pt
+  ) +
   scale_linetype_manual(
     values = c(car = "solid", walk = "dotted", flight = "dashed"),
     guide = "none"
-  ) +
-  annotation_custom(
-    # topo: Japan inset map
-    ggplotGrob(inset_topo),
-    xmin = inset_xmin,
-    xmax = inset_xmin + inset_w,
-    ymin = inset_ymin,
-    ymax = inset_ymin + inset_h
   ) +
   coord_sf(
     xlim = c(bb_main[["xmin"]], bb_main[["xmax"]]),
