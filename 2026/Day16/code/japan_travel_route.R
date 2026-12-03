@@ -461,7 +461,7 @@ col_inset_border <- "grey40"
 col_cream <- "#f7f5ee"
 
 col_land <- "#f3ead8"
-col_coast <- "#d9ccae"
+col_coast <- "#D4A72C"
 col_sea <- "#cdd5db"
 col_road <- "#dccfb3"
 col_route <- "#1f3557"
@@ -496,12 +496,7 @@ col_hill_high <- "white"
 ## Titles        ##
 ###################
 
-plot_title <- "Walking the Nakasendo Way"
-
-title_spaced <- plot_title |>
-  toupper() |>
-  str_split_1("") |>
-  paste(collapse = " ")
+plot_title <- "WALKING THE NAKASENDO WAY"
 
 subtitle <- glue(
   "Barry & Christine's walking tour · 12 - 24 October 2026 · 926 km by road · 45 km by foot"
@@ -534,13 +529,13 @@ p_timeline <- ggplot(timeline) +
     colour = col_indigo,
     linewidth = 0.5
   ) +
-  geom_point(
-    # timeline: walking dots between stops
-    data = timeline_dots,
-    aes(x = x, y = 0),
-    colour = col_walk,
-    size = 0.9
-  ) +
+  #geom_point(
+  # timeline: walking dots between stops
+  #data = timeline_dots,
+  #aes(x = x, y = 0),
+  #colour = col_walk,
+  #size = 0.9
+  #) +
   geom_point(
     # timeline: stop circles
     aes(x = num, y = 0),
@@ -567,6 +562,8 @@ p_timeline <- ggplot(timeline) +
   scale_x_continuous(expand = expansion(add = 0.4)) +
   scale_y_continuous(limits = c(-0.8, 0.8)) +
   theme_void()
+
+p_timeline
 
 p_walks <- ggplot(walk_times) +
   annotate(
@@ -617,6 +614,8 @@ p_walks <- ggplot(walk_times) +
   scale_x_continuous(limits = c(0.6, 6.4), expand = c(0, 0)) +
   scale_y_continuous(limits = c(-0.8, 1.2)) +
   theme_void()
+
+p_walks
 
 theme_page <- theme(
   plot.background = element_rect(fill = col_page, colour = NA)
@@ -679,7 +678,8 @@ p <- ggplot() +
     # main: Japan land
     data = st_transform(land_main, crs_plot),
     fill = col_land_beige,
-    colour = NA
+    colour = col_coast,
+    linewidth = 0.5
   ) +
   geom_sf(
     # main: motorways
@@ -730,15 +730,15 @@ p <- ggplot() +
     colour = col_indigo,
     linewidth = 0.8
   ) +
-  geom_sf(
-    # main: overnight stay markers
-    data = stays,
-    shape = 21,
-    size = 3,
-    stroke = 1.1,
-    fill = "white",
-    colour = col_indigo
-  ) +
+  #geom_sf(
+  # main: overnight stay markers
+  # data = stays,
+  #shape = 21,
+  #size = 3,
+  #stroke = 1.1,
+  #fill = "white",
+  #colour = col_indigo
+  #) +
   geom_sf_text(
     # main: stay names
     data = slice_head(labels_topo, n = nrow(stays)),
@@ -841,16 +841,8 @@ p <- ggplot() +
       margin = margin(b = 8)
     )
   )
-
-p_full <- (p +
-  inset_element(
-    hanko,
-    left = 0.955,
-    right = 0.995,
-    bottom = 0.875,
-    top = 0.995,
-    align_to = "full"
-  )) /
+p
+p_full <- p /
   p_timeline /
   p_walks +
   plot_layout(heights = c(5, 0.9, 0.8)) +
