@@ -391,6 +391,27 @@ labels_topo <- bind_rows(
 ) |>
   st_as_sf(coords = c("x", "y"), crs = crs_plot)
 
+route_drive <- route_topo |>
+  filter(mode == "car") |>
+  st_simplify(dTolerance = 1500)
+
+flight <- filter(route_proj, mode == "flight")
+
+flight_xy <- st_coordinates(flight)
+
+flight_angle <- atan2(
+  last(flight_xy[, "Y"]) - first(flight_xy[, "Y"]),
+  last(flight_xy[, "X"]) - first(flight_xy[, "X"])
+) *
+  180 /
+  pi
+
+flight_mid <- flight |>
+  mutate(geometry = st_cast(st_line_sample(geometry, sample = 0.6), "POINT"))
+
+airports <- airports |>
+  mutate(short = c("CENTRAIR", "NARITA"))
+
 bb_town <- c(xmin = 135.70, ymin = 34.94, xmax = 135.82, ymax = 35.07) |>
   st_bbox(crs = 4326)
 
@@ -451,17 +472,13 @@ col_label_text <- "#142640"
 col_halo <- "#FBF6EC"
 col_marker2 <- "#D4A72C"
 col_walk <- "#B5762A"
+col_land_beige <- "#efe6d2"
+col_sea_blue <- "#cfdadd"
+col_hanko <- "#c0452f"
+col_flight <- "grey55"
 col_sea_topo <- "#cfd9da"
 col_coast_topo <- "#a9b59a"
 col_land_inset_topo <- "#cfdcb9"
-col_relief <- c(
-  "#e4ead3",
-  "#cfdcb9",
-  "#b9c9a1",
-  "#c5c4a3",
-  "#d8d3c0",
-  "#efece3"
-)
 
 col_relief <- c(
   "#dde5cc", # lowlands, pale sage
@@ -480,6 +497,11 @@ col_hill_high <- "white"
 ###################
 
 plot_title <- "Walking the Nakasendo Way"
+
+title_spaced <- plot_title |>
+  toupper() |>
+  str_split_1("") |>
+  paste(collapse = " ")
 
 subtitle <- glue(
   "Barry & Christine's walking tour  12 - 24 October 2026 926 km by road 45 km by foot"
@@ -642,81 +664,106 @@ gg_record(
   dpi = 300
 )
 
+map_w <- bb_main[["xmax"]] - bb_main[["xmin"]]
+map_h <- bb_main[["ymax"]] - bb_main[["ymin"]]
+
+north_x <- bb_main[["xmin"]] + 0.06 * map_w
+north_y <- bb_main[["ymax"]] - 0.08 * map_h
+
+scale_x <- bb_main[["xmax"]] - 0.06 * map_w - 50000
+scale_y <- bb_main[["ymin"]] + 0.08 * map_h
+
+hanko <- ggplot() +
+  annotate(
+    # hanko: red stamp
+    "rect",
+    xmin = 0,
+    xmax = 1,
+    ymin = 0,
+    ymax = 1,
+    fill = col_hanko
+  ) +
+  annotate(
+    # hanko: Nakasendo in kanji
+    "text",
+    x = 0.5,
+    y = 0.5,
+    label = "中\n山\n道",
+    family = "Yu Mincho",
+    colour = "white",
+    size = 14 / .pt,
+    lineheight = 1.1
+  ) +
+  coord_cartesian(xlim = c(0, 1), ylim = c(0, 1), expand = FALSE) +
+  theme_void()
+
 p <- ggplot() +
   geom_sf(
     # main: Japan land
     data = st_transform(land_main, crs_plot),
-    fill = col_land,
-    colour = col_coast,
-    linewidth = 0.2
+    fill = col_land_beige,
+    colour = NA
   ) +
   geom_sf(
-    # main: motorways
-    data = st_transform(motorway, crs_plot),
-    colour = col_road,
-    linewidth = 0.15
-  ) +
-  geom_sf(
-    # main: driving and flight routes
-    data = route_other,
-    aes(linetype = mode),
-    colour = col_route,
-    linewidth = 0.9
-  ) +
-  geom_sf(
-    # main: overnight stay markers
-    data = stays,
-    shape = 21,
-    size = 6,
-    stroke = 0.4,
-    fill = col_marker1,
-    colour = col_marker1
-  ) +
-  geom_sf_text(
-    # main: numbers inside stay markers
-    data = stays,
-    aes(label = num),
-    colour = col_number,
-    fontface = "bold",
-    size = 8 / .pt
-  ) +
-  geom_sf_text(
-    # main: stay names and nights
-    data = stays,
-    aes(label = label),
-    colour = col_text,
-    size = 8 / .pt,
-    hjust = 0,
-    nudge_x = 14000
+    # main: flight route
+    data = flight,
+    colour = col_flight,
+    linewidth = 0.4,
+    linetype = "dashed"
   ) +
   geom_sf_text(
     # main: plane icon
     data = icons,
     aes(label = icon),
     family = symbol_font,
-    size = 34 / .pt,
-    colour = col_route
+    size = 12 / .pt,
+    angle = flight_angle,
+    colour = col_flight
   ) +
   geom_sf_text(
-    # main: Centrair airport label
-    data = filter(airports, label == "Chubu Centrair Airport"),
-    aes(label = label),
-    colour = col_text,
+    # main: flying home label
+    data = flight_mid,
+    label = "flying home",
+    family = font,
     fontface = "italic",
-    size = 8 / .pt,
-    hjust = 0,
-    nudge_x = 8000,
-    nudge_y = -12000
+    size = 12 / .pt,
+    angle = flight_angle,
+    colour = col_text_light,
+    nudge_y = -9000
   ) +
   geom_sf_text(
-    # main: Narita airport label
-    data = filter(airports, label == "Narita Airport"),
-    aes(label = label),
-    colour = col_text,
+    # main: airport labels
+    data = airports,
+    aes(label = short),
+    size = 6.5 / .pt,
+    colour = col_text_light,
+    nudge_x = c(0, 9000),
+    nudge_y = c(-9000, 0),
+    hjust = c(0.5, 0)
+  ) +
+  geom_sf(
+    # main: driving route
+    data = route_drive,
+    colour = col_indigo,
+    linewidth = 0.8
+  ) +
+  geom_sf(
+    # main: overnight stay markers
+    data = stays,
+    shape = 21,
+    size = 3,
+    stroke = 1.1,
+    fill = "white",
+    colour = col_indigo
+  ) +
+  geom_sf_text(
+    # main: stay names
+    data = slice_head(labels_topo, n = nrow(stays)),
+    aes(label = text, hjust = hjust),
+    family = font,
     fontface = "italic",
-    size = 8 / .pt,
-    hjust = 1,
-    nudge_y = 14000
+    size = 15 / .pt,
+    colour = col_indigo
   ) +
   geom_sf(
     # main: walk circles
@@ -735,17 +782,47 @@ p <- ggplot() +
     fontface = "bold",
     size = 8 / .pt
   ) +
-  scale_linetype_manual(
-    values = c(car = "solid", walk = "dotted", flight = "dashed"),
-    guide = "none"
+  annotate(
+    # main: north arrow
+    "segment",
+    x = north_x,
+    xend = north_x,
+    y = north_y - 40000,
+    yend = north_y,
+    colour = col_indigo,
+    linewidth = 0.4,
+    arrow = arrow(length = unit(2, "mm"), type = "closed")
   ) +
-  annotation_custom(
-    # main: Japan inset map
-    ggplotGrob(inset),
-    xmin = inset_xmin,
-    xmax = inset_xmin + inset_w,
-    ymin = inset_ymin,
-    ymax = inset_ymin + inset_h
+  annotate(
+    # main: north arrow letter
+    "text",
+    x = north_x,
+    y = north_y + 9000,
+    label = "N",
+    family = font,
+    size = 13 / .pt,
+    colour = col_indigo
+  ) +
+  annotate(
+    # main: scale bar line and ticks
+    "segment",
+    x = c(scale_x, scale_x, scale_x + 25000, scale_x + 50000),
+    xend = c(scale_x + 50000, scale_x, scale_x + 25000, scale_x + 50000),
+    y = c(scale_y, scale_y - 3000, scale_y - 3000, scale_y - 3000),
+    yend = c(scale_y, scale_y + 3000, scale_y + 3000, scale_y + 3000),
+    colour = col_indigo,
+    linewidth = 0.5
+  ) +
+  annotate(
+    # main: scale bar label
+    "text",
+    x = scale_x + 25000,
+    y = scale_y + 9000,
+    label = "50 km",
+    family = font,
+    fontface = "italic",
+    size = 11 / .pt,
+    colour = col_indigo
   ) +
   coord_sf(
     xlim = c(bb_main[["xmin"]], bb_main[["xmax"]]),
@@ -753,38 +830,44 @@ p <- ggplot() +
     expand = FALSE
   ) +
   labs(
-    title = plot_title,
-    subtitle = subtitle,
-    caption = caption_osm
+    title = title_spaced,
+    subtitle = subtitle
   ) +
   theme_void() +
   theme(
     plot.background = element_rect(fill = col_page, colour = NA),
-    panel.background = element_rect(fill = col_sea, colour = NA),
+    panel.background = element_rect(fill = col_sea_blue, colour = NA),
+    panel.border = element_rect(
+      fill = NA,
+      colour = col_indigo,
+      linewidth = 0.6
+    ),
     plot.title.position = "plot",
     plot.margin = margin(10, 10, 10, 10),
     plot.title = element_textbox_simple(
       family = font,
-      colour = col_title,
-      face = "bold",
-      size = 28,
-      margin = margin(b = 2)
+      colour = col_indigo,
+      size = 30,
+      margin = margin(b = 4)
     ),
     plot.subtitle = element_textbox_simple(
       family = font,
       face = "italic",
       colour = col_text_light,
       size = 14,
-      margin = margin(b = 6)
-    ),
-    plot.caption = element_text(
-      colour = col_text_light,
-      size = 8,
-      margin = margin(t = 6, b = 6, r = 6)
+      margin = margin(b = 8)
     )
   )
 
-p_full <- p /
+p_full <- (p +
+  inset_element(
+    hanko,
+    left = 0.955,
+    right = 0.995,
+    bottom = 0.875,
+    top = 0.995,
+    align_to = "full"
+  )) /
   p_timeline /
   p_walks +
   plot_layout(heights = c(5, 0.9, 0.8)) &
