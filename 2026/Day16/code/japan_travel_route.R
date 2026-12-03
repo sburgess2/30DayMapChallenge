@@ -212,21 +212,22 @@ bb_main <- route |>
   st_buffer(60000) |>
   st_bbox()
 
-map_ratio <- 2.2
+map_ratio <- 2.35
 
-bb_half_h <- max(
-  (bb_main[["xmax"]] - bb_main[["xmin"]]) / map_ratio,
-  bb_main[["ymax"]] - bb_main[["ymin"]]
-) /
-  2
+bb_w <- bb_main[["xmax"]] - bb_main[["xmin"]]
+bb_h <- bb_main[["ymax"]] - bb_main[["ymin"]]
 
+bb_half_w <- max(bb_w, bb_h * map_ratio) / 2
+bb_half_h <- max(bb_w / map_ratio, bb_h) / 2
+
+bb_mid_x <- (bb_main[["xmin"]] + bb_main[["xmax"]]) / 2
 bb_mid_y <- (bb_main[["ymin"]] + bb_main[["ymax"]]) / 2
 
 bb_main <- st_bbox(
   c(
-    xmin = bb_main[["xmin"]],
+    xmin = bb_mid_x - bb_half_w,
     ymin = bb_mid_y - bb_half_h,
-    xmax = bb_main[["xmax"]],
+    xmax = bb_mid_x + bb_half_w,
     ymax = bb_mid_y + bb_half_h
   ),
   crs = st_crs(crs_plot)
@@ -412,6 +413,41 @@ flight_mid <- flight |>
 airports <- airports |>
   mutate(short = c("CENTRAIR", "NARITA"))
 
+coast_rings <- map(
+  c(4, 8, 13, 19, 26) * 1000,
+  \(d) {
+    land |>
+      st_transform(crs_plot) |>
+      st_union() |>
+      st_buffer(d) |>
+      st_boundary()
+  }
+) |>
+  reduce(c) |>
+  st_sf(geometry = _)
+
+label_nudge <- tribble(
+  ~place       , ~dx   , ~dy    , ~hjust ,
+  "Kyoto"      ,     0 , -10000 , 0.5    ,
+  "Ena"        ,     0 ,  -9000 , 0.5    ,
+  "Tokyo"      ,     0 , -10000 , 0.5    ,
+  "Karuizawa"  ,  4000 ,   9000 , 0      ,
+  "Tokinoyado" , -4000 ,      0 , 1
+)
+
+stay_labels <- tibble(
+  place = stays$place,
+  x = stays_xy[, "X"],
+  y = stays_xy[, "Y"]
+) |>
+  left_join(label_nudge, by = "place") |>
+  mutate(
+    x = x + coalesce(dx, 4000),
+    y = y + coalesce(dy, 0),
+    hjust = coalesce(hjust, 0)
+  ) |>
+  st_as_sf(coords = c("x", "y"), crs = crs_plot)
+
 bb_town <- c(xmin = 135.70, ymin = 34.94, xmax = 135.82, ymax = 35.07) |>
   st_bbox(crs = 4326)
 
@@ -474,6 +510,7 @@ col_marker2 <- "#D4A72C"
 col_walk <- "#B5762A"
 col_land_beige <- "#efe6d2"
 col_sea_blue <- "#cfdadd"
+col_ring <- "#b9c8cc"
 col_hanko <- "#c0452f"
 col_flight <- "grey55"
 col_sea_topo <- "#cfd9da"
@@ -496,10 +533,13 @@ col_hill_high <- "white"
 ## Titles        ##
 ###################
 
-plot_title <- "WALKING THE NAKASENDO WAY"
+plot_title <- "WALKING  THE  NAKASENDO  WAY"
+
+sep <- "<span style='font-size:22pt'>·</span>"
 
 subtitle <- glue(
-  "Barry & Christine's walking tour · 12 - 24 October 2026 · 926 km by road · 45 km by foot"
+  "Barry & Christine's walking tour {sep} 12 - 24 October 2026 {sep} ",
+  "926 km by road {sep} 45 km by foot"
 )
 
 caption_osm <- "Motorways: © OpenStreetMap contributors."
@@ -549,7 +589,7 @@ p_timeline <- ggplot(timeline) +
     # timeline: place names
     aes(x = num, y = 0.5, label = place),
     family = font,
-    fontface = "italic",
+    fontface = "bold.italic",
     size = 13 / .pt,
     colour = col_label_text
   ) +
@@ -599,7 +639,7 @@ p_walks <- ggplot(walk_times) +
     # walks panel: walk names
     aes(x = num - 0.22, y = 0.1, label = section),
     family = font,
-    fontface = "italic",
+    fontface = "bold.italic",
     size = 12 / .pt,
     colour = col_label_text,
     hjust = 0
@@ -675,6 +715,12 @@ scale_y <- bb_main[["ymin"]] + 0.08 * map_h
 
 p <- ggplot() +
   geom_sf(
+    # main: sea rings around the coast
+    data = coast_rings,
+    colour = col_ring,
+    linewidth = 0.25
+  ) +
+  geom_sf(
     # main: Japan land
     data = st_transform(land_main, crs_plot),
     fill = col_land_beige,
@@ -741,10 +787,10 @@ p <- ggplot() +
   #) +
   geom_sf_text(
     # main: stay names
-    data = slice_head(labels_topo, n = nrow(stays)),
-    aes(label = text, hjust = hjust),
+    data = stay_labels,
+    aes(label = place, hjust = hjust),
     family = font,
-    fontface = "italic",
+    fontface = "bold.italic",
     size = 15 / .pt,
     colour = col_indigo
   ) +
@@ -827,17 +873,19 @@ p <- ggplot() +
     ),
     plot.title.position = "plot",
     plot.margin = margin(10, 10, 10, 10),
-    plot.title = element_textbox_simple(
+    plot.title = element_text(
       family = font,
+      face = "bold",
       colour = col_indigo,
       size = 30,
+      hjust = 0,
       margin = margin(b = 4)
     ),
     plot.subtitle = element_textbox_simple(
       family = font,
-      face = "italic",
+      face = "bold.italic",
       colour = col_text_light,
-      size = 14,
+      size = 20,
       margin = margin(b = 8)
     )
   )
