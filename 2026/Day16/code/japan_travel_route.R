@@ -15,6 +15,7 @@ library(rnaturalearth)
 library(terra)
 library(tidyterra)
 library(ggnewscale)
+library(patchwork)
 
 ###############################################################################
 ###################
@@ -137,15 +138,27 @@ legs <- legs |>
 nakasendo_days <- ymd(c("2026-10-14", "2026-10-19"))
 
 walk_times <- tribble(
-  ~section                  , ~start             , ~end               ,
-  "Karuizawa to Usui Pass"  , "2026-10-14 11:49" , "2026-10-14 14:05" ,
-  "Yabuhara to Narai"       , "2026-10-15 12:20" , "2026-10-15 16:35" ,
-  "Mt Ontake"               , "2026-10-16 10:36" , "2026-10-16 13:00" ,
-  "Nenoue Pass to Nagiso"   , "2026-10-17 09:53" , "2026-10-17 14:51" ,
-  "Tsumago to Magome"       , "2026-10-18 08:52" , "2026-10-18 12:53" ,
-  "Okute to Hosokute"       , "2026-10-19 09:18" , "2026-10-19 12:24"
+  ~section                 , ~start             , ~end               , ~km ,
+  "Karuizawa to Usui Pass" , "2026-10-14 11:49" , "2026-10-14 14:05" ,   5 ,
+  "Yabuhara to Narai"      , "2026-10-15 12:20" , "2026-10-15 16:35" ,   7 ,
+  "Mt Ontake"              , "2026-10-16 10:36" , "2026-10-16 13:00" ,   6 ,
+  "Nenoue Pass to Nagiso"  , "2026-10-17 09:53" , "2026-10-17 14:51" ,  11 ,
+  "Tsumago to Magome"      , "2026-10-18 08:52" , "2026-10-18 12:53" ,   8 ,
+  "Okute to Hosokute"      , "2026-10-19 09:18" , "2026-10-19 12:24" ,   8
 ) |>
-  mutate(across(c(start, end), \(x) ymd_hm(x, tz = "Asia/Tokyo")))
+  mutate(
+    across(c(start, end), \(x) ymd_hm(x, tz = "Asia/Tokyo")),
+    num = row_number()
+  )
+
+legs <- legs |>
+  left_join(
+    select(walk_times, section, start, end),
+    join_by(between(time, start, end, bounds = "[)"))
+  ) |>
+  select(-start, -end) |>
+  mutate(trip = consecutive_id(side_trip)) |>
+  mutate(walk_trip = side_trip & any(!is.na(section)), .by = trip)
 
 roll5 <- function(x) {
   coalesce(lag(x, 2), 0) +
@@ -190,7 +203,7 @@ make_route <- function(legs_in) {
 
 route <- make_route(legs)
 
-route_loop <- make_route(filter(legs, !side_trip))
+route_loop <- make_route(filter(legs, !side_trip | walk_trip))
 
 bb_main <- route |>
   st_bbox() |>
@@ -199,7 +212,7 @@ bb_main <- route |>
   st_buffer(60000) |>
   st_bbox()
 
-map_ratio <- 1.75
+map_ratio <- 2.2
 
 bb_half_h <- max(
   (bb_main[["xmax"]] - bb_main[["xmin"]]) / map_ratio,
@@ -268,6 +281,7 @@ stays <- night_legs |>
     lon = first(lon),
     lat = first(lat),
     first_night = min(night),
+    first_day = min(day),
     .by = c(lat_r, lon_r)
   ) |>
   arrange(first_night) |>
@@ -296,22 +310,25 @@ airports <- route |>
 route_proj <- st_transform(route, crs_plot)
 
 route_walk <- legs |>
-  inner_join(walk_times, join_by(between(time, start, end, bounds = "[)"))) |>
+  filter(!is.na(section)) |>
   summarise(
-    km = sum(dist_km),
     geometry = list(
       st_linestring(cbind(c(lon, last(lon_end)), c(lat, last(lat_end))))
     ),
     .by = section
   ) |>
+  left_join(select(walk_times, section, num), by = "section") |>
   mutate(geometry = st_sfc(geometry, crs = 4326)) |>
   st_as_sf() |>
   st_transform(crs_plot)
 
-km_caption <- glue(
-  "{round(sum(filter(route, mode == 'car')$km))} km driving | ",
-  "{round(sum(route_walk$km))} km walking"
-)
+walk_dots <- route_walk |>
+  st_line_sample(density = 1 / 1500) |>
+  st_cast("POINT") |>
+  st_sf()
+
+walk_labels <- route_walk |>
+  mutate(geometry = st_cast(st_line_sample(geometry, sample = 0.5), "POINT"))
 
 walk_zone <- route_walk |>
   st_union() |>
@@ -446,6 +463,7 @@ col_route_topo <- col_indigo
 col_label_text <- "#142640"
 col_halo <- "#FBF6EC"
 col_marker2 <- "#D4A72C"
+col_walk <- "#B5762A"
 col_sea_topo <- "#d6dde0"
 col_coast_topo <- "#a9b59a"
 col_land_inset_topo <- "#cfdcb9"
@@ -456,6 +474,15 @@ col_relief <- c(
   "#c5c4a3",
   "#d8d3c0",
   "#efece3"
+)
+
+col_relief <- c(
+  "#dde5cc", # lowlands, pale sage
+  "#b9cca0", # foothills
+  "#8fae78", # hills, mid green
+  "#6b8a5c", # mountains, deep forest green
+  "#8b8670", # high ridges, olive stone
+  "#cfc8b4" # Alpine peaks, pale stone
 )
 col_hill_low <- "#2b3b4a"
 col_hill_high <- "white"
@@ -468,8 +495,7 @@ col_hill_high <- "white"
 plot_title <- "Walking the Nakasendo Way"
 
 subtitle <- glue(
-  "Barry & Christine's walking tour | 12 - 24 October 2026<br>",
-  "{km_caption}"
+  "Barry & Christine's walking tour  12 - 24 October 2026 926 km by road 45 km by foot"
 )
 
 caption_osm <- "Motorways: © OpenStreetMap contributors. Land: Natural Earth"
@@ -480,6 +506,113 @@ caption_topo <- "Elevation: Terrain Tiles on AWS (Mapzen/Tilezen). Land: Natural
 ## Plot          ##
 ###################
 
+timeline <- stays |>
+  st_drop_geometry() |>
+  mutate(
+    walked = (first_day + nights) %in% as_date(walk_times$start),
+    nights_lab = if_else(nights > 1, paste(nights, "NIGHTS"), "1 NIGHT")
+  )
+
+timeline_dots <- timeline |>
+  filter(walked) |>
+  reframe(x = seq(num + 0.12, num + 0.88, length.out = 25), .by = num)
+
+p_timeline <- ggplot(timeline) +
+  geom_segment(
+    # timeline: line joining the stops
+    data = filter(timeline, num < max(num)),
+    aes(x = num, xend = num + 1, y = 0, yend = 0),
+    colour = col_indigo,
+    linewidth = 0.5
+  ) +
+  geom_point(
+    # timeline: walking dots between stops
+    data = timeline_dots,
+    aes(x = x, y = 0),
+    colour = col_walk,
+    size = 0.9
+  ) +
+  geom_point(
+    # timeline: stop circles
+    aes(x = num, y = 0),
+    shape = 21,
+    size = 4,
+    stroke = 1,
+    fill = col_page,
+    colour = col_indigo
+  ) +
+  geom_text(
+    # timeline: place names
+    aes(x = num, y = 0.5, label = place),
+    family = font,
+    fontface = "italic",
+    size = 13 / .pt,
+    colour = col_label_text
+  ) +
+  geom_text(
+    # timeline: number of nights
+    aes(x = num, y = -0.5, label = nights_lab),
+    size = 7 / .pt,
+    colour = col_text_light
+  ) +
+  scale_x_continuous(expand = expansion(add = 0.4)) +
+  scale_y_continuous(limits = c(-0.8, 0.8)) +
+  theme_void()
+
+p_walks <- ggplot(walk_times) +
+  annotate(
+    # walks panel: rules either side of heading
+    "segment",
+    x = c(0.6, 3.95),
+    xend = c(3.05, 6.4),
+    y = 1,
+    yend = 1,
+    colour = col_walk,
+    linewidth = 0.3,
+    alpha = 0.5
+  ) +
+  annotate(
+    # walks panel: heading
+    "text",
+    x = 3.5,
+    y = 1,
+    label = "THE SIX WALKS",
+    colour = col_walk,
+    size = 7 / .pt
+  ) +
+  geom_text(
+    # walks panel: walk numbers
+    aes(x = num - 0.4, y = -0.05, label = num),
+    family = font,
+    fontface = "italic",
+    size = 30 / .pt,
+    colour = col_walk,
+    hjust = 0
+  ) +
+  geom_text(
+    # walks panel: walk names
+    aes(x = num - 0.22, y = 0.1, label = section),
+    family = font,
+    fontface = "italic",
+    size = 12 / .pt,
+    colour = col_label_text,
+    hjust = 0
+  ) +
+  geom_text(
+    # walks panel: walk km
+    aes(x = num - 0.22, y = -0.4, label = paste(km, "KM")),
+    size = 7 / .pt,
+    colour = col_text_light,
+    hjust = 0
+  ) +
+  scale_x_continuous(limits = c(0.6, 6.4), expand = c(0, 0)) +
+  scale_y_continuous(limits = c(-0.8, 1.2)) +
+  theme_void()
+
+theme_page <- theme(
+  plot.background = element_rect(fill = col_page, colour = NA)
+)
+
 inset_w <- 0.18 * (bb_main[["xmax"]] - bb_main[["xmin"]])
 inset_h <- inset_w * 1.1
 inset_xmin <- bb_main[["xmin"]] + 0.02 * (bb_main[["xmax"]] - bb_main[["xmin"]])
@@ -489,12 +622,14 @@ inset_ymin <- bb_main[["ymax"]] -
 
 inset <- ggplot() +
   geom_sf(
+    # inset: Japan land
     data = st_transform(land_inset, crs_plot),
     fill = col_land,
     colour = col_coast,
     linewidth = 0.1
   ) +
   geom_sf(
+    # inset: box showing main map extent
     data = st_transform(extent, crs_plot),
     fill = NA,
     colour = col_marker1,
@@ -522,30 +657,53 @@ gg_record(
 
 p <- ggplot() +
   geom_sf(
+    # main: Japan land
     data = st_transform(land_main, crs_plot),
     fill = col_land,
     colour = col_coast,
     linewidth = 0.2
   ) +
   geom_sf(
+    # main: motorways
     data = st_transform(motorway, crs_plot),
     colour = col_road,
     linewidth = 0.15
   ) +
   geom_sf(
+    # main: driving and flight routes
     data = route_other,
     aes(linetype = mode),
     colour = col_route,
     linewidth = 0.9
   ) +
   geom_sf(
+    # main: cream halo under walking sections
     data = route_walk,
-    colour = col_route,
-    linewidth = 1,
-    linetype = "dotted",
+    colour = col_halo,
+    linewidth = 2.2,
     lineend = "round"
   ) +
   geom_sf(
+    # main: walking dots
+    data = walk_dots,
+    colour = col_walk,
+    size = 1.1
+  ) +
+  shadowtext::geom_shadowtext(
+    # main: walk numbers
+    data = walk_labels,
+    aes(geometry = geometry, label = num),
+    stat = "sf_coordinates",
+    family = font,
+    fontface = "bold.italic",
+    size = 16 / .pt,
+    colour = col_walk,
+    bg.colour = col_halo,
+    bg.r = 0.15,
+    nudge_x = -9000
+  ) +
+  geom_sf(
+    # main: overnight stay markers
     data = stays,
     shape = 21,
     size = 6,
@@ -554,6 +712,7 @@ p <- ggplot() +
     colour = col_marker1
   ) +
   geom_sf_text(
+    # main: numbers inside stay markers
     data = stays,
     aes(label = num),
     colour = col_number,
@@ -561,6 +720,7 @@ p <- ggplot() +
     size = 8 / .pt
   ) +
   geom_sf_text(
+    # main: stay names and nights
     data = stays,
     aes(label = label),
     colour = col_text,
@@ -569,6 +729,7 @@ p <- ggplot() +
     nudge_x = 14000
   ) +
   geom_sf_text(
+    # main: plane icon
     data = icons,
     aes(label = icon),
     family = symbol_font,
@@ -576,6 +737,7 @@ p <- ggplot() +
     colour = col_route
   ) +
   geom_sf_text(
+    # main: Centrair airport label
     data = filter(airports, label == "Chubu Centrair Airport"),
     aes(label = label),
     colour = col_text,
@@ -586,6 +748,7 @@ p <- ggplot() +
     nudge_y = -12000
   ) +
   geom_sf_text(
+    # main: Narita airport label
     data = filter(airports, label == "Narita Airport"),
     aes(label = label),
     colour = col_text,
@@ -599,6 +762,7 @@ p <- ggplot() +
     guide = "none"
   ) +
   annotation_custom(
+    # main: Japan inset map
     ggplotGrob(inset),
     xmin = inset_xmin,
     xmax = inset_xmin + inset_w,
@@ -642,18 +806,26 @@ p <- ggplot() +
     )
   )
 
-p
+p_full <- p /
+  p_timeline /
+  p_walks +
+  plot_layout(heights = c(5, 0.9, 0.8)) &
+  theme_page
+
+p_full
 
 record_polaroid()
 
 inset_topo <- ggplot() +
   geom_sf(
+    # topo inset: Japan land
     data = st_transform(land_inset, crs_plot),
     fill = col_land_inset_topo,
     colour = col_coast_topo,
     linewidth = 0.1
   ) +
   geom_sf(
+    # topo inset: box showing main map extent
     data = st_transform(extent, crs_plot),
     fill = NA,
     colour = col_indigo,
@@ -678,6 +850,7 @@ gg_record(
 )
 
 p_topo <- ggplot() +
+  # topo: elevation colours
   geom_spatraster(data = elev, aes(fill = elev), maxcell = 5e6) +
   scale_fill_gradientn(
     colours = col_relief,
@@ -688,6 +861,7 @@ p_topo <- ggplot() +
   ) +
   new_scale_fill() +
   geom_spatraster(
+    # topo: hillshade
     data = hill,
     aes(fill = hill),
     alpha = 0.45,
@@ -700,25 +874,47 @@ p_topo <- ggplot() +
     guide = "none"
   ) +
   geom_sf(
+    # topo: coastline
     data = st_transform(land, crs_plot),
     fill = NA,
     colour = col_coast_topo,
     linewidth = 0.2
   ) +
   geom_sf(
+    # topo: driving and flight routes
     data = route_topo,
     aes(linetype = mode),
     colour = col_route_topo,
     linewidth = 0.9
   ) +
   geom_sf(
+    # topo: cream halo under walking sections
     data = route_walk,
-    colour = col_route_topo,
-    linewidth = 1,
-    linetype = "dotted",
+    colour = col_halo,
+    linewidth = 2.2,
     lineend = "round"
   ) +
+  geom_sf(
+    # topo: walking dots
+    data = walk_dots,
+    colour = col_walk,
+    size = 0.4
+  ) +
   shadowtext::geom_shadowtext(
+    # topo: walk numbers
+    data = walk_labels,
+    aes(geometry = geometry, label = num),
+    stat = "sf_coordinates",
+    family = font,
+    fontface = "bold.italic",
+    size = 16 / .pt,
+    colour = col_walk,
+    bg.colour = col_halo,
+    bg.r = 0.15,
+    nudge_x = -9000
+  ) +
+  shadowtext::geom_shadowtext(
+    # topo: stay and airport labels
     data = labels_topo,
     aes(geometry = geometry, label = text, hjust = hjust),
     stat = "sf_coordinates",
@@ -730,6 +926,7 @@ p_topo <- ggplot() +
     bg.r = 0.18
   ) +
   geom_sf_text(
+    # topo: plane icon
     data = icons,
     aes(label = icon),
     family = symbol_font,
@@ -742,6 +939,7 @@ p_topo <- ggplot() +
     guide = "none"
   ) +
   annotation_custom(
+    # topo: Japan inset map
     ggplotGrob(inset_topo),
     xmin = inset_xmin,
     xmax = inset_xmin + inset_w,
@@ -785,7 +983,13 @@ p_topo <- ggplot() +
     )
   )
 
-p_topo
+p_topo_full <- p_topo /
+  p_timeline /
+  p_walks +
+  plot_layout(heights = c(5, 0.9, 0.8)) &
+  theme_page
+
+p_topo_full
 
 record_polaroid()
 
@@ -798,7 +1002,7 @@ gg_stop_recording()
 
 ggsave(
   "2026/Day16/output/japan_travel_route.png",
-  p,
+  p_full,
   device = agg_png,
   width = 11.69,
   height = 8.27
@@ -806,7 +1010,7 @@ ggsave(
 
 ggsave(
   "2026/Day16/output/japan_travel_route_topo.png",
-  p_topo,
+  p_topo_full,
   device = agg_png,
   width = 11.69,
   height = 8.27
