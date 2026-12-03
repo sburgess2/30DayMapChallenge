@@ -504,7 +504,7 @@ title_spaced <- plot_title |>
   paste(collapse = " ")
 
 subtitle <- glue(
-  "Barry & Christine's walking tour  12 - 24 October 2026 926 km by road 45 km by foot"
+  "Barry & Christine's walking tour · 12 - 24 October 2026 · 926 km by road · 45 km by foot"
 )
 
 caption_osm <- "Motorways: © OpenStreetMap contributors."
@@ -673,29 +673,6 @@ north_y <- bb_main[["ymax"]] - 0.08 * map_h
 scale_x <- bb_main[["xmax"]] - 0.06 * map_w - 50000
 scale_y <- bb_main[["ymin"]] + 0.08 * map_h
 
-hanko <- ggplot() +
-  annotate(
-    # hanko: red stamp
-    "rect",
-    xmin = 0,
-    xmax = 1,
-    ymin = 0,
-    ymax = 1,
-    fill = col_hanko
-  ) +
-  annotate(
-    # hanko: Nakasendo in kanji
-    "text",
-    x = 0.5,
-    y = 0.5,
-    label = "中\n山\n道",
-    family = "Yu Mincho",
-    colour = "white",
-    size = 14 / .pt,
-    lineheight = 1.1
-  ) +
-  coord_cartesian(xlim = c(0, 1), ylim = c(0, 1), expand = FALSE) +
-  theme_void()
 
 p <- ggplot() +
   geom_sf(
@@ -703,6 +680,12 @@ p <- ggplot() +
     data = st_transform(land_main, crs_plot),
     fill = col_land_beige,
     colour = NA
+  ) +
+  geom_sf(
+    # main: motorways
+    data = st_transform(motorway, crs_plot),
+    colour = col_road,
+    linewidth = 0.2
   ) +
   geom_sf(
     # main: flight route
@@ -870,7 +853,13 @@ p_full <- (p +
   )) /
   p_timeline /
   p_walks +
-  plot_layout(heights = c(5, 0.9, 0.8)) &
+  plot_layout(heights = c(5, 0.9, 0.8)) +
+  plot_annotation(
+    caption = caption_osm,
+    theme = theme(
+      plot.caption = element_text(colour = col_text_light, size = 8)
+    )
+  ) &
   theme_page
 
 p_full
