@@ -134,7 +134,18 @@ legs <- legs |>
     )
   )
 
-nakasendo_days <- ymd(c("2026-10-15", "2026-10-18"))
+nakasendo_days <- ymd(c("2026-10-14", "2026-10-19"))
+
+walk_times <- tribble(
+  ~section                  , ~start             , ~end               ,
+  "Karuizawa to Usui Pass"  , "2026-10-14 11:49" , "2026-10-14 14:05" ,
+  "Yabuhara to Narai"       , "2026-10-15 12:20" , "2026-10-15 16:35" ,
+  "Mt Ontake"               , "2026-10-16 10:36" , "2026-10-16 13:00" ,
+  "Nenoue Pass to Nagiso"   , "2026-10-17 09:53" , "2026-10-17 14:51" ,
+  "Tsumago to Magome"       , "2026-10-18 08:52" , "2026-10-18 12:53" ,
+  "Okute to Hosokute"       , "2026-10-19 09:18" , "2026-10-19 12:24"
+) |>
+  mutate(across(c(start, end), \(x) ymd_hm(x, tz = "Asia/Tokyo")))
 
 roll5 <- function(x) {
   coalesce(lag(x, 2), 0) +
@@ -180,17 +191,6 @@ make_route <- function(legs_in) {
 route <- make_route(legs)
 
 route_loop <- make_route(filter(legs, !side_trip))
-
-km_by_mode <- route |>
-  st_drop_geometry() |>
-  filter(mode != "walk" | between(day, nakasendo_days[1], nakasendo_days[2])) |>
-  summarise(km = sum(km), .by = mode) |>
-  deframe()
-
-km_caption <- glue(
-  "{round(km_by_mode[['car']])} km driving | ",
-  "{round(km_by_mode[['walk']])} km walking"
-)
 
 bb_main <- route |>
   st_bbox() |>
@@ -253,7 +253,7 @@ motorway <- get_osm_lines(
 stay_names <- c(
   "Tokyo",
   "Karuizawa",
-  "Narai",
+  "Tokinoyado",
   "Kiso-Fukushima",
   "Nagiso",
   "Ena",
@@ -295,18 +295,33 @@ airports <- route |>
 
 route_proj <- st_transform(route, crs_plot)
 
-route_walk <- filter(
-  route_proj,
-  mode == "walk",
-  between(day, nakasendo_days[1], nakasendo_days[2])
+route_walk <- legs |>
+  inner_join(walk_times, join_by(between(time, start, end, bounds = "[)"))) |>
+  summarise(
+    km = sum(dist_km),
+    geometry = list(
+      st_linestring(cbind(c(lon, last(lon_end)), c(lat, last(lat_end))))
+    ),
+    .by = section
+  ) |>
+  mutate(geometry = st_sfc(geometry, crs = 4326)) |>
+  st_as_sf() |>
+  st_transform(crs_plot)
+
+km_caption <- glue(
+  "{round(sum(filter(route, mode == 'car')$km))} km driving | ",
+  "{round(sum(route_walk$km))} km walking"
 )
 
 walk_zone <- route_walk |>
   st_union() |>
-  st_buffer(500)
+  st_buffer(1000)
 
 route_car <- route_proj |>
-  filter(mode == "car") |>
+  filter(
+    mode == "car" |
+      (mode == "walk" & between(day, nakasendo_days[1], nakasendo_days[2]))
+  ) |>
   st_difference(walk_zone) |>
   filter(!st_is_empty(geometry))
 
@@ -314,7 +329,9 @@ route_other <- bind_rows(route_car, filter(route_proj, mode == "flight"))
 
 route_topo <- route_loop |>
   st_transform(crs_plot) |>
-  mutate(mode = if_else(mode == "walk", "car", mode))
+  mutate(mode = if_else(mode == "walk", "car", mode)) |>
+  st_difference(walk_zone) |>
+  filter(!st_is_empty(geometry))
 
 if (!file.exists(elev_file)) {
   elevatr::get_elev_raster(
@@ -524,7 +541,7 @@ p <- ggplot() +
   geom_sf(
     data = route_walk,
     colour = col_route,
-    linewidth = 2.6,
+    linewidth = 1,
     linetype = "dotted",
     lineend = "round"
   ) +
@@ -693,6 +710,13 @@ p_topo <- ggplot() +
     aes(linetype = mode),
     colour = col_route_topo,
     linewidth = 0.9
+  ) +
+  geom_sf(
+    data = route_walk,
+    colour = col_route_topo,
+    linewidth = 1,
+    linetype = "dotted",
+    lineend = "round"
   ) +
   shadowtext::geom_shadowtext(
     data = labels_topo,
